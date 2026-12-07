@@ -1,0 +1,17 @@
+/* Keep the desktop navigation in view while long collections scroll inside the shell. */
+@media(min-width:761px){
+ .app-shell{height:calc(100dvh - 96px);min-height:0}
+ .workspace{min-height:0;overflow-y:auto;align-items:stretch;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+ .bottom-nav{flex-shrink:0}
+ .sidebar{position:sticky;top:0;align-self:flex-start;min-height:100%}
+ .page{flex-shrink:0;width:auto;flex:1}
+}
+@media(min-width:1450px){.app-shell{height:calc(100dvh - 125px);min-height:0}.workspace{min-height:0}}
+.mascot{isolation:auto;mask-image:none}
+.mascot img,.mascot canvas{mix-blend-mode:normal}
+.confidence-chart svg{min-width:0}
+.line-divider input{writing-mode:vertical-lr;direction:ltr;width:18px;height:115px;accent-color:var(--orange);cursor:ns-resize}
+[data-theme=dark] .mascot{border-radius:0;opacity:1}
+[data-theme=dark] .mascot img,[data-theme=dark] .mascot canvas{mix-blend-mode:normal}
+@media(max-width:760px){.line-divider input{writing-mode:horizontal-tb;width:130px;height:22px;cursor:ew-resize}.row-actions .icon-btn{height:36px;min-width:32px}.play-actions .icon-btn{height:36px;min-width:36px}}
+@media(max-width:760px){.app-shell{height:auto}.workspace{overflow:visible;align-items:stretch}.page{width:100%}}

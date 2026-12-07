@@ -1,0 +1,6 @@
+{
+  "name": "pickle", "version": "1.0.0", "private": true, "type": "module",
+  "scripts": {"dev":"bun scripts/dev.ts", "build":"bun scripts/build.ts", "test":"bun test", "check":"tsc --noEmit", "test:browser":"bun scripts/browser.ts && bun scripts/management-browser.ts", "deploy":"bun run build && bun node_modules/wrangler/bin/wrangler.js deploy"},
+  "dependencies": {"motion":"^12.23.26", "@rive-app/canvas":"^2.31.2"},
+  "devDependencies": {"typescript":"^5.9.3", "@types/bun":"latest", "playwright":"^1.57.0", "wrangler":"^4.54.0"}
+}

@@ -1,0 +1,45 @@
+import {describe,test,expect} from 'bun:test';
+import {infer} from '../src/engine/model';
+import {terms,evaluate,easyFactor} from '../src/engine/likelihood';
+import {expectedGain,outcomes,selectGame} from '../src/engine/select';
+import {cdf,inverse,kendall,random,zeros} from '../src/engine/math';
+import {defaultSettings,GAMES,type GameType,type Observation,type Item,type List} from '../src/types';
+import {exportSession,importSession,validateAnswer} from '../src/storage';
+const items:Item[]=Array.from({length:6},(_,i)=>({id:String(i),text:`Item ${i}`}));
+const vote=(a:string,b:string,choice:string,equal=false):Observation=>({id:`${a}${b}`,game:'duel',items:[a,b],answer:equal?{equal:true}:{choice},ms:0,at:1});
+const list=(events:Observation[]=[],is=items):List=>({id:'test',name:'Test list',items:is,events,created:1});
+describe('Bayesian random utility inference',()=>{
+ test('uninformed baseline and Gaussian prior',()=>{const p=infer(items,[]);expect(p.confidence).toBeCloseTo(0,5);expect(p.mean).toEqual([0,0,0,0,0,0]);expect(p.covariance[0][0]).toBeCloseTo(4);expect(p.ranks['0'].sd).toBeGreaterThan(1);});
+ test('preference updates mean and maintains cross-item covariance',()=>{const p=infer(items,[vote('0','1','0')]);expect(p.mean[0]).toBeGreaterThan(p.mean[1]);expect(p.covariance[0][1]).toBeGreaterThan(0);expect(p.confidence).toBeGreaterThan(0);expect(p.confidence).toBeLessThan(100);});
+ test('contradictions are accepted and reduce confidence',()=>{const es=Array.from({length:5},()=>vote('0','1','0'));const a=infer(items.slice(0,2),es),b=infer(items.slice(0,2),[...es,...Array.from({length:5},()=>vote('0','1','1'))]);expect(b.confidence).toBeLessThan(a.confidence);expect(b.mean[0]).toBeCloseTo(b.mean[1],4);});
+ test('equal responses do not arbitrarily break ties',()=>{const p=infer(items,[vote('0','1','0',true)]);expect(p.mean[0]).toBeCloseTo(p.mean[1]);expect(p.covariance[0][0]+p.covariance[1][1]-2*p.covariance[0][1]).toBeLessThan(8);});
+ test('new items bring uncertainty; removal marginalizes historic items',()=>{const es=Array.from({length:5},()=>vote('0','1','0'));const p=infer(items.slice(0,2),es),q=infer(items.slice(0,3),es),r=infer([items[0],items[2]],es);expect(q.confidence).toBeLessThan(p.confidence);expect(q.mean.slice(0,2)).toEqual(p.mean);expect(r.ids).toEqual(['0','2']);expect(r.mean[0]).toBeCloseTo(p.mean[0]);});
+ test('undo/replay is deterministic',()=>{const es=[vote('0','1','0'),vote('1','2','2')];const a=infer(items,es);infer(items,[...es,vote('0','2','2')]);expect(infer(items,es)).toEqual(a);});
+ test('Kendall accuracy uses covariance of differences',()=>{expect(kendall([0,0],[[4,0],[0,4]])).toBeCloseTo(0);expect(kendall([100,-100],[[1,0],[0,1]])).toBeCloseTo(100);expect(kendall([1,0],[[2,1.9],[1.9,2]])).toBeGreaterThan(kendall([1,0],[[2,0],[0,2]]));});
+ test('DDM is cautiously censored for implausible timings',()=>{const e=vote('0','1','0');expect(terms({...e,ms:200000})).toEqual(terms(e));expect(terms({...e,ms:100})).toEqual(terms(e));expect(terms({...e,ms:2000}).length).toBe(2);});
+});
+describe('unified observation models',()=>{
+ for(const t of Object.keys(GAMES) as GameType[])test(`${t}: finite joint likelihood and posterior`,()=>{const ids=items.slice(0,t==='easy'?4:GAMES[t].min===2?2:4).map(i=>i.id);const answers=outcomes(t,ids);for(const a of answers){const e:Observation={id:'e',game:t,items:ids,answer:a,ms:0,at:1};const v=evaluate(terms(e),ids.map(()=>0));expect(Number.isFinite(v.loss)).toBe(true);expect(v.g.every(Number.isFinite)).toBe(true);const p=infer(items,[e]);expect(p.mean.every(Number.isFinite)).toBe(true);expect(p.confidence).toBeGreaterThanOrEqual(0);expect(p.confidence).toBeLessThanOrEqual(100);}});
+ test('winner is one multinomial term, not duplicated pairwise votes',()=>{expect(terms({id:'a',game:'winner',items:['0','1','2','3'],answer:{choice:'0'},at:1,ms:0})).toHaveLength(1);});
+ test('best-worst uses one MaxDiff joint choice',()=>{const e:Observation={id:'a',game:'bestworst',items:['0','1','2','3'],answer:{choice:'0',second:'3'},at:1,ms:0};const ts=terms(e);expect(ts).toHaveLength(1);expect((ts[0] as any).features).toHaveLength(12);const p=infer(items,[e]);expect(p.mean[0]).toBeGreaterThan(p.mean[1]);expect(p.mean[3]).toBeLessThan(p.mean[2]);});
+ test('save two implies no order within the saved group',()=>{const p=infer(items,[{id:'a',game:'save',items:['0','1','2','3'],answer:{selected:['0','1']},at:1,ms:0}]);expect(p.mean[0]).toBeCloseTo(p.mean[1]);expect(p.mean[0]).toBeGreaterThan(p.mean[2]);expect(p.mean[2]).toBeCloseTo(p.mean[3]);});
+ test('spatial data has n-1 joint centered contrasts',()=>{const e:Observation={id:'a',game:'gap',items:['0','1','2','3'],answer:{values:{'0':100,'1':70,'2':20,'3':10}},at:1,ms:0};expect(terms(e)).toHaveLength(3);const p=infer(items,[e]);expect(p.order[0]).toBe('0');expect(p.mean[0]-p.mean[1]).toBeLessThan(p.mean[1]-p.mean[2]);});
+ test('analytic derivatives agree with finite differences',()=>{const ids=['0','1','2','3'],x=[.7,-.3,.2,-.6],epsilon=.0002;for(const type of ['duel','winner','bestworst','mini','gap','tug','easy'] as GameType[]){const e:Observation={id:'d',game:type,items:type==='duel'||type==='tug'?ids.slice(0,2):ids,answer:outcomes(type,type==='duel'||type==='tug'?ids.slice(0,2):ids)[0],at:0,ms:type==='duel'?2200:0},local=x.slice(0,e.items.length),fn=(v:number[])=>{const a=evaluate(terms(e),v),b=easyFactor(e,v);return {loss:a.loss+b.loss,g:a.g.map((v,i)=>v+b.g[i]),h:a.h.map((row,i)=>row.map((v,j)=>v+b.h[i][j]))};},v=fn(local);for(let i=0;i<local.length;i++){const hi=[...local],lo=[...local];hi[i]+=epsilon;lo[i]-=epsilon;expect(v.g[i]).toBeCloseTo((fn(hi).loss-fn(lo).loss)/(2*epsilon),3);for(let j=0;j<local.length;j++)expect(v.h[j][i]).toBeCloseTo((fn(hi).g[j]-fn(lo).g[j])/(2*epsilon),2);}}});
+ test('nonlinear distinguishability remains a positive Gaussian posterior',()=>{const rng=random(59),es:Observation[]=Array.from({length:50},()=>{const pair=Math.floor(rng()*2);return {id:'e',game:'easy',items:['0','1','2','3'],answer:{pair,choice:String(pair*2+Math.floor(rng()*2))},ms:0,at:1};});const p=infer(items.slice(0,4),es);for(let i=0;i<4;i++)expect(p.covariance[i][i]).toBeGreaterThan(0);expect(p.mean.every(Number.isFinite)).toBe(true);});
+ test('ordered strength has correct direction',()=>{for(const strength of [-2,-1,0,1,2]){const p=infer(items.slice(0,2),[{id:'a',game:'tug',items:['0','1'],answer:{strength},at:1,ms:0}]);if(strength>0)expect(p.mean[0]).toBeGreaterThan(p.mean[1]);if(strength<0)expect(p.mean[0]).toBeLessThan(p.mean[1]);if(!strength)expect(p.mean[0]).toBeCloseTo(p.mean[1]);}});
+});
+describe('cost-sensitive active selection',()=>{
+ test('positive one-step expected gain and reproducible selection',()=>{const p=infer(items,[]),s=defaultSettings(),l=list();expect(expectedGain(p,'duel',['0','1'])).toBeGreaterThan(0);expect(selectGame(l,p,s)).toEqual(selectGame(l,p,s));});
+ test('disabled games never selected; preferences respected',()=>{const p=infer(items,[]),s=defaultSettings();for(const t of Object.keys(s.games) as GameType[])s.games[t].enabled=t==='tug';expect(selectGame(list(),p,s)?.type).toBe('tug');s.games.tug.enabled=false;expect(selectGame(list(),p,s)).toBeNull();});
+ test('two items remain playable',()=>{const l=list([],items.slice(0,2)),p=infer(l.items,[]);for(let serial=0;serial<5;serial++){const g=selectGame(l,p,defaultSettings(),serial)!;expect(['duel','tug','mind']).toContain(g.type);expect(g.items).toHaveLength(2);}});
+});
+describe('session import and export',()=>{
+ test('versioned history round trips and replays',()=>{const l=list([vote('0','1','0')]),imported=importSession(exportSession(l));expect(imported.id).not.toBe(l.id);expect(imported.events).toEqual(l.events);expect(infer(imported.items,imported.events)).toEqual(infer(l.items,l.events));});
+ test('malformed, unknown, and dangerous answers rejected',()=>{expect(()=>importSession('{"version":2}')).toThrow();const l=list([vote('0','1','0')]);l.events[0].answer.choice='not-an-item';expect(()=>importSession(exportSession(l))).toThrow();expect(()=>validateAnswer({id:'a',game:'coins',items:['0','1','2'],answer:{values:{'0':10,'1':10,'2':10}},ms:0,at:1})).toThrow();});
+});
+describe('simulated preference learners',()=>{
+ test('informative stochastic feedback improves known rankings with reasonable calibration',()=>{let initialError=0,finalError=0,calibrationGap=0;const runs=16;
+ for(let seed=1;seed<=runs;seed++){const rng=random(seed),truth=items.map(()=>rng()*5-2.5),es:Observation[]=[];for(let i=0;i<80;i++){const a=Math.floor(rng()*6);let b=Math.floor(rng()*5);if(b>=a)b++;const choose=rng()<1/(1+Math.exp(truth[a]-truth[b]))?b:a;es.push(vote(String(a),String(b),String(choose)));}const p=infer(items,es);let correct=0,total=0;for(let a=0;a<6;a++)for(let b=a+1;b<6;b++){correct+=+((p.mean[a]-p.mean[b])*(truth[a]-truth[b])>0);total++;}initialError+=.5;finalError+=1-correct/total;calibrationGap+=Math.abs((p.confidence/200+.5)-correct/total);}
+ expect(finalError/runs).toBeLessThan(initialError/runs*.5);expect(calibrationGap/runs).toBeLessThan(.2);
+ });
+});
